@@ -81,7 +81,15 @@ MAX_DAYS = int(os.environ.get("MAX_DAYS", "21"))
 # normalize-space()='Renew' 精确匹配，多一个词就永远匹配不到 -> 九轮下来弹窗
 # 一次都没打开，Turnstile 自然也没出现过（iframes=0 / modal 空）。
 # 改成 contains，并排除上限态按钮，避免把 "Renew Limit Reached" 当成可续期。
-X_RENEW = "//button[contains(normalize-space(),'Renew') and not(contains(normalize-space(),'Limit'))]"
+# 2026-12-03（run 46701148200 实锤）：面板真实文案是 "Renew limit reached"（全小写），
+# 而 XPath 1.0 的 contains() 大小写敏感 —— 排除 'Limit' 从来没生效过。
+# 于是 disabled 的上限按钮被当成可续期按钮点了下去，弹窗压根没开，
+# 后面只能报「页面元素未出现（Claim Renewal / 按钮）」。全部改大小写不敏感。
+_XLOWER = ("translate(normalize-space(),"
+           "'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')")
+X_RENEW = f"//button[contains({_XLOWER},'renew') and not(contains({_XLOWER},'limit'))]"
+X_LIMIT = (f"//*[self::button or @role='button']"
+           f"[contains({_XLOWER},'renew limit') or contains({_XLOWER},'limit reached')]")
 X_READ = ("//button[contains(translate(normalize-space()," 
           "    'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')," 
           "    'read article')]")
@@ -783,7 +791,11 @@ def renew(sb, url):
         # 面板续期上限约 21 天；已到上限时没有 Renew 按钮，视为无需续期
         if not sb.is_element_visible(X_RENEW, by="xpath"):
             sb.sleep(3)
-        limit = sb.is_element_present("//*[contains(normalize-space(),'Renew Limit Reached')]", by="xpath")
+        limit = (sb.is_element_present(X_LIMIT, by="xpath")
+                 or sb.is_element_present(
+                     "//button[@disabled and contains(translate(normalize-space(),"
+                     "'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'renew')]",
+                     by="xpath"))
         if limit or (not sb.is_element_visible(X_RENEW, by="xpath") and before is not None and before >= MAX_DAYS):
             log(f"{sid}: 剩余 {before} 天，已达上限，跳过")
             st, up = server_info(sb, sid)
@@ -1095,7 +1107,13 @@ def main():
     if any(not r["ok"] for r in results):
         reasons.append(f"存在失败项（{len(results) - ok} 台）")
     if state.get("csrf_mismatch"):
-        reasons.append("出现 CSRF token mismatch（会话不一致，本轮不可信）")
+        # 2026-12-03 修：CSRF 只是「本轮会话中途被重建过」，不等于业务失败。
+        # 实证 run 46127624918：实际完成 1/1 续期，却因早前 CSRF 标记判 exit 1。
+        # 现在只在「确有失败项 / 零成功 / 结果为空」时并进失败原因，其余降级为告警。
+        if reasons:
+            reasons.append("出现 CSRF token mismatch（会话不一致，本轮不可信）")
+        else:
+            log("⚠️ 本轮出现过 CSRF token mismatch，但所有服务器都已续期成功 → 只告警，不判失败")
 
     if reasons:
         log("❌ 本轮判失败：" + "；".join(reasons) + " → 退出码 1")
