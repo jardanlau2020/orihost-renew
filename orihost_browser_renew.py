@@ -23,7 +23,7 @@
 #
 # 3. watchdog 的「剩 N 天，暂时唔使理」映射成 SKIPPED —— 静默。
 #    这是本仓排程模式的常态（每 3 天巡检一次），天天发就是噪音。
-#    而「⏰ 需人手續期」映射成 UNKNOWN —— **发** TG 但**不**标红：
+#    而「⏰ 需人手續期」映射成 NEEDS_HUMAN（🙋）—— **发** TG 但**不**标红：
 #    它是预期内的状态（GHA 过唔到 Turnstile，续期本来就得人手），不是失败。
 #    原来这里 exit 0 但每台一条 TG，方向是对的，现在只是收进统一语义。
 #
@@ -98,7 +98,7 @@ IS_WATCHDOG = MODE != "renew"
 # 保留那串字是为了不动 1300 行浏览器逻辑；映射集中在这里，改语义只改这一处。
 #
 #   ✅ 正常（watchdog，剩 > WATCH_DAYS） → SKIPPED  静默：排程模式的常态
-#   ⏰ 需人手續期                        → UNKNOWN  发 TG 但**不**标红：
+#   ⏰ 需人手續期                        → NEEDS_HUMAN  发 TG 但**不**标红：
 #                                        GHA 过唔到 Turnstile 是已知前提，不是失败
 #   ⏭️ 跳过（已达上限）                  → ALREADY_MAX
 #   ⏭️ 跳过（冷却中 / 未到窗口）          → SKIPPED
@@ -115,7 +115,7 @@ def _outcome_of(status: str, message: str = "") -> Outcome:
     if "成功" in s:
         return Outcome.RENEWED
     if s.startswith("⏰"):
-        return Outcome.UNKNOWN
+        return Outcome.NEEDS_HUMAN
     if s.startswith("⏭️") or "跳过" in s:
         return (Outcome.ALREADY_MAX
                 if any(h.lower() in blob.lower() for h in _ALREADY_MAX_HINTS)
@@ -1591,10 +1591,10 @@ def updateCronSchedule(expires_at, lead_days: int = 1) -> bool:
 SERVICE = "Orihost"
 
 #: 静默的结果：本仓排程是「每 3 天一次巡检」，「剩 N 天，暂唔使理」是常态，
-#: 每次都发 TG 就是噪音。需要人知道的（RENEWED / ALREADY_MAX / UNKNOWN / FAILED）
-#: 才打扰人 —— 注意 UNKNOWN 也在打扰之列：watchdog 的「⏰ 需人手續期」就映射成它，
-#: 而那条**必须**发出去（GHA 过唔到 Turnstile，续期本来就得人手）。
-QUIET_OUTCOMES = frozenset({Outcome.SKIPPED, Outcome.TRANSIENT})
+#: 每次都发 TG 就是噪音。需要人知道的（RENEWED / ALREADY_MAX / NEEDS_HUMAN / UNKNOWN /
+#: FAILED）才打扰人 —— NEEDS_HUMAN 接「⏰ 需人手續期」（GHA 过唔到 Turnstile，续期本来
+#: 就得人手）与「AUTOSTART=0 唔動手」：平台侧要人动手，**必须**发出去、且不算失败。
+#: UNKNOWN 是真读不到面板数据，发 TG 并且标红（v0.7.0 起）。
 
 
 def _target_name(label: str, server_uuid: str) -> str:
@@ -1687,10 +1687,11 @@ def main() -> int:
         print("\n⏱ 自我調度：本輪無有效天數讀數，跳過")
 
     if IS_WATCHDOG:
-        warn = sum(1 for r in report.results if r.outcome is Outcome.UNKNOWN)
+        needs = sum(1 for r in report.results if r.outcome is Outcome.NEEDS_HUMAN)
+        unk = sum(1 for r in report.results if r.outcome is Outcome.UNKNOWN)
         bad = sum(1 for r in report.results if r.outcome is Outcome.FAILED)
-        print(f"\n{'=' * 42}\n📊 watchdog 汇总：{len(report.results)} 台｜{warn} 台需人手續期｜"
-              f"{bad} 台讀唔到\n{'=' * 42}")
+        print(f"\n{'=' * 42}\n📊 watchdog 汇总：{len(report.results)} 台｜{needs} 台需人手續期｜"
+              f"{unk} 台讀唔到｜{bad} 台失敗\n{'=' * 42}")
     else:
         c = report.counts()
         done = c.get("renewed", 0)
@@ -1699,7 +1700,7 @@ def main() -> int:
               f"共 {len(report.results)} 台\n{'=' * 42}")
 
     # 退出码收敛成两档（renew-kit 的 RenewReport.finish）：
-    #   0 = 正常（含 SKIPPED / ALREADY_MAX / UNKNOWN / TRANSIENT）
+    #   0 = 正常（含 SKIPPED / ALREADY_MAX / NEEDS_HUMAN / TRANSIENT）
     #   1 = 真失败，需要人
     # 原来是 1/0/2 三档散落在各处，workflow 只看「非零」，分不出轻重。
     notify_tg = any(r.outcome not in QUIET_OUTCOMES for r in report.results)
