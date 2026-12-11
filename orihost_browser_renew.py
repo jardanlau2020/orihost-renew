@@ -1595,6 +1595,7 @@ SERVICE = "Orihost"
 #: FAILED）才打扰人 —— NEEDS_HUMAN 接「⏰ 需人手續期」（GHA 过唔到 Turnstile，续期本来
 #: 就得人手）与「AUTOSTART=0 唔動手」：平台侧要人动手，**必须**发出去、且不算失败。
 #: UNKNOWN 是真读不到面板数据，发 TG 并且标红（v0.7.0 起）。
+QUIET_OUTCOMES = frozenset({Outcome.SKIPPED, Outcome.TRANSIENT})
 
 
 def _target_name(label: str, server_uuid: str) -> str:
